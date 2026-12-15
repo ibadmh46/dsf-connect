@@ -1,8 +1,9 @@
 @import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #060807;
+  --foreground: #ededed;
 }
 
 @theme inline {
@@ -14,7 +15,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
+    --background: #060807;
     --foreground: #ededed;
   }
 }
@@ -23,4 +24,12 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+/* Leaflet divIcon ডিফল্ট সাদা বর্ডার রিসেট */
+.dsf-landmark-label,
+.dsf-member-dot,
+.dsf-temp-pin {
+  background: transparent !important;
+  border: none !important;
 }
