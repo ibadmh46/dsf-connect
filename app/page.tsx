@@ -385,17 +385,24 @@ export default function DSFConnectApp() {
 
       if (snap.profiles) {
         setProfiles(snap.profiles as Profile[]);
-        const targetUid = uid || userId;
-        if (targetUid) {
-          const cachedMine = (snap.profiles as Profile[]).find((p) => p.id === targetUid);
-          if (cachedMine) {
-            setProfile(cachedMine);
-            setEditName(cachedMine.full_name || '');
-            setEditDistrict(cachedMine.district || '');
-            setNewPhoneInput(cachedMine.phone || '');
-          }
-        }
       }
+
+      const targetUid = uid || userId || snap.lastUserId;
+      const cachedMine =
+        (targetUid && snap.profiles
+          ? (snap.profiles as Profile[]).find((p) => p.id === targetUid)
+          : null) ||
+        (snap.currentProfile as Profile | null) ||
+        (snap.profiles && snap.profiles[0] ? (snap.profiles[0] as Profile) : null);
+
+      if (cachedMine) {
+        setUserId(cachedMine.id);
+        setProfile(cachedMine);
+        setEditName(cachedMine.full_name || '');
+        setEditDistrict(cachedMine.district || '');
+        setNewPhoneInput(cachedMine.phone || '');
+      }
+
       if (snap.groups && snap.groups.length > 0) {
         setGroups(snap.groups as Group[]);
         setSelectedGroupId((prev) => prev || snap.groups[0].id);
@@ -415,22 +422,32 @@ export default function DSFConnectApp() {
         setEditRefCode(snap.settings.reference_code || 'DSF2027');
         setEditDarbarPin(snap.settings.darbar_pin || '7860');
       }
-      return true;
+      return Boolean(cachedMine);
     } catch {
       return false;
     }
   }
 
   useEffect(() => {
+    const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (isOfflineNow) {
+      restoreOfflineSnapshot();
+      setLoading(false);
+    }
+
     supabase.auth
       .getSession()
       .then(({ data }) => {
         const uid = data.session?.user?.id ?? null;
-        setUserId(uid);
         if (uid) {
+          setUserId(uid);
           loadAllData(uid);
-        } else {
+        } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
           restoreOfflineSnapshot();
+          setLoading(false);
+        } else {
+          const restored = restoreOfflineSnapshot();
+          if (!restored) setUserId(null);
           setLoading(false);
         }
       })
@@ -439,19 +456,32 @@ export default function DSFConnectApp() {
         setLoading(false);
       });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       const uid = session?.user?.id ?? null;
-      setUserId(uid);
       if (uid) {
+        setUserId(uid);
         loadAllData(uid);
-      } else {
+      } else if (event === 'SIGNED_OUT') {
+        setUserId(null);
         setProfile(null);
+        setLoading(false);
+      } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        restoreOfflineSnapshot();
         setLoading(false);
       }
     });
 
+    const handleOnline = () => {
+      const activeUid = userId;
+      if (activeUid) {
+        loadAllData(activeUid);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+
     return () => {
       listener.subscription.unsubscribe();
+      window.removeEventListener('online', handleOnline);
     };
   }, []);
 
@@ -533,6 +563,8 @@ export default function DSFConnectApp() {
             OFFLINE_CACHE_KEY,
             JSON.stringify({
               savedAt: Date.now(),
+              lastUserId: uid,
+              currentProfile: profRes.data || null,
               profiles: allProfRes.data || [],
               groups: grpRes.data || [],
               events: evtRes.data || [],
