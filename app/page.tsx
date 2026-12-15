@@ -1297,7 +1297,7 @@ export default function DSFConnectApp() {
             <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30">
               DSF Official App Store
             </span>
-            <span className="text-amber-300">ফ্রি • অফিশিয়াল</span>
+            <span className="text-amber-300">ফ্রি • অফিশিয়াল</span>
           </div>
 
           <div className="flex items-center gap-4">
@@ -1307,7 +1307,7 @@ export default function DSFConnectApp() {
               className="w-20 h-20 rounded-2xl border-2 border-amber-400/60 bg-black object-contain p-1 shrink-0 shadow-lg"
             />
             <div className="min-w-0">
-              <h1 className="text-xl sm:text-2xl font-black text-white truncate">
+              <h1 className="text-xl sm:text-2xl font-black text-amber-300 leading-normal py-0.5 truncate">
                 DSF Connect
               </h1>
               <p className="text-xs text-emerald-300 font-bold mt-0.5">
@@ -1357,7 +1357,7 @@ export default function DSFConnectApp() {
           {installState === 'done' && (
             <div className="bg-emerald-950/70 border border-emerald-400 rounded-2xl p-4 space-y-3">
               <p className="text-xs sm:text-sm font-extrabold text-emerald-200">
-                ইনস্টল সম্পন্ন হয়েছে! এখন আপনার ফোনের হোম স্ক্রিনে <b>DSF Connect</b> অ্যাপটি পাবেন।
+                ইনস্টল সম্পন্ন হয়েছে! এখন আপনার ফোনের হোম স্ক্রিনে <b>DSF Connect</b> অ্যাপটি পাবেন।
               </p>
               <button
                 type="button"
@@ -1388,7 +1388,7 @@ export default function DSFConnectApp() {
                 onClick={enterMainAppFromGate}
                 className="w-full py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-gray-300 font-bold text-xs transition"
               >
-                সরাসরি ওয়েবসাইটে যান
+                সরাসরি ওয়েবসাইটে যান
               </button>
             </div>
           )}
@@ -1436,7 +1436,7 @@ export default function DSFConnectApp() {
               alt="DSF Logo"
               className="w-24 h-24 object-contain mx-auto mb-3 rounded-2xl border border-amber-400/40 bg-black p-1 shadow-lg"
             />
-            <h1 className="text-2xl sm:text-3xl font-extrabold bg-gradient-to-r from-amber-300 via-yellow-400 to-amber-500 bg-clip-text text-transparent">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-amber-300 leading-normal py-0.5">
               DSF Connect
             </h1>
             <p className="text-xs sm:text-sm text-emerald-300 mt-1">
@@ -1610,7 +1610,7 @@ export default function DSFConnectApp() {
             )}
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <h1 className="text-base sm:text-xl font-extrabold bg-gradient-to-r from-amber-300 to-yellow-500 bg-clip-text text-transparent truncate">
+                <h1 className="text-base sm:text-lg font-extrabold text-amber-300 leading-normal py-0.5 truncate">
                   DSF Connect
                 </h1>
                 {profile.role === 'admin' && (
