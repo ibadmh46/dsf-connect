@@ -133,6 +133,7 @@ type AttendanceRecord = {
 };
 
 const MAX_DISTANCE_METERS = 1500;
+const OFFLINE_CACHE_KEY = 'dsf_offline_cache_v1';
 
 function toBanglaDigits(input: string | number) {
   const bn = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
@@ -375,16 +376,68 @@ export default function DSFConnectApp() {
     };
   }, []);
 
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      const uid = data.session?.user?.id ?? null;
-      setUserId(uid);
-      if (uid) {
-        loadAllData(uid);
-      } else {
-        setLoading(false);
+  function restoreOfflineSnapshot(uid?: string | null) {
+    if (typeof window === 'undefined') return false;
+    try {
+      const raw = window.localStorage.getItem(OFFLINE_CACHE_KEY);
+      if (!raw) return false;
+      const snap = JSON.parse(raw);
+
+      if (snap.profiles) {
+        setProfiles(snap.profiles as Profile[]);
+        const targetUid = uid || userId;
+        if (targetUid) {
+          const cachedMine = (snap.profiles as Profile[]).find((p) => p.id === targetUid);
+          if (cachedMine) {
+            setProfile(cachedMine);
+            setEditName(cachedMine.full_name || '');
+            setEditDistrict(cachedMine.district || '');
+            setNewPhoneInput(cachedMine.phone || '');
+          }
+        }
       }
-    });
+      if (snap.groups && snap.groups.length > 0) {
+        setGroups(snap.groups as Group[]);
+        setSelectedGroupId((prev) => prev || snap.groups[0].id);
+      }
+      if (snap.events) setEvents(snap.events as EventItem[]);
+      if (snap.notices) setNotices(snap.notices as Notice[]);
+      if (snap.noticeAcks) setNoticeAcks(snap.noticeAcks as NoticeAck[]);
+      if (snap.noticeViews) setNoticeViews(snap.noticeViews as NoticeView[]);
+      if (snap.guidelines) setGuidelines(snap.guidelines as Guideline[]);
+      if (snap.attendances) setAttendances(snap.attendances as AttendanceRecord[]);
+      if (snap.landmarks) setLandmarks(snap.landmarks as Landmark[]);
+      if (snap.memberLocations) setMemberLocations(snap.memberLocations as MemberLocation[]);
+      if (snap.dutySquads) setDutySquads(snap.dutySquads as DutySquad[]);
+      if (snap.dutySquadMembers) setDutySquadMembers(snap.dutySquadMembers as DutySquadMember[]);
+      if (snap.settings) {
+        setSettings(snap.settings);
+        setEditRefCode(snap.settings.reference_code || 'DSF2027');
+        setEditDarbarPin(snap.settings.darbar_pin || '7860');
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  useEffect(() => {
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        const uid = data.session?.user?.id ?? null;
+        setUserId(uid);
+        if (uid) {
+          loadAllData(uid);
+        } else {
+          restoreOfflineSnapshot();
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        restoreOfflineSnapshot();
+        setLoading(false);
+      });
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
       const uid = session?.user?.id ?? null;
@@ -404,73 +457,104 @@ export default function DSFConnectApp() {
 
   async function loadAllData(uid: string) {
     setLoading(true);
-    const [
-      profRes,
-      allProfRes,
-      grpRes,
-      evtRes,
-      notRes,
-      ackRes,
-      viewRes,
-      guideRes,
-      attRes,
-      setRes,
-      lmRes,
-      locRes,
-      squadRes,
-      squadMemRes,
-    ] = await Promise.all([
-      supabase.from('profiles').select('*').eq('id', uid).single(),
-      supabase.from('profiles').select('*').order('created_at', { ascending: true }),
-      supabase.from('groups').select('*').order('created_at', { ascending: true }),
-      supabase.from('events').select('*').order('event_date', { ascending: true }),
-      supabase.from('notices').select('*').order('created_at', { ascending: false }).limit(20),
-      supabase.from('notice_acks').select('*'),
-      supabase.from('notice_views').select('*'),
-      supabase
-        .from('guidelines')
-        .select('*')
-        .order('sort_order', { ascending: true })
-        .order('created_at', { ascending: true }),
-      supabase.from('attendance').select('*').order('created_at', { ascending: false }).limit(50),
-      supabase.from('app_settings').select('*').eq('id', 1).single(),
-      supabase.from('darbar_landmarks').select('*').order('created_at', { ascending: true }),
-      supabase.from('member_locations').select('*'),
-      supabase.from('duty_squads').select('*').order('created_at', { ascending: false }),
-      supabase.from('duty_squad_members').select('*'),
-    ]);
+    try {
+      const [
+        profRes,
+        allProfRes,
+        grpRes,
+        evtRes,
+        notRes,
+        ackRes,
+        viewRes,
+        guideRes,
+        attRes,
+        setRes,
+        lmRes,
+        locRes,
+        squadRes,
+        squadMemRes,
+      ] = await Promise.all([
+        supabase.from('profiles').select('*').eq('id', uid).single(),
+        supabase.from('profiles').select('*').order('created_at', { ascending: true }),
+        supabase.from('groups').select('*').order('created_at', { ascending: true }),
+        supabase.from('events').select('*').order('event_date', { ascending: true }),
+        supabase.from('notices').select('*').order('created_at', { ascending: false }).limit(20),
+        supabase.from('notice_acks').select('*'),
+        supabase.from('notice_views').select('*'),
+        supabase
+          .from('guidelines')
+          .select('*')
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true }),
+        supabase.from('attendance').select('*').order('created_at', { ascending: false }).limit(50),
+        supabase.from('app_settings').select('*').eq('id', 1).single(),
+        supabase.from('darbar_landmarks').select('*').order('created_at', { ascending: true }),
+        supabase.from('member_locations').select('*'),
+        supabase.from('duty_squads').select('*').order('created_at', { ascending: false }),
+        supabase.from('duty_squad_members').select('*'),
+      ]);
 
-    if (profRes.data) {
-      const p = profRes.data as Profile;
-      setProfile(p);
-      setEditName(p.full_name || '');
-      setEditDistrict(p.district || '');
-      setNewPhoneInput(p.phone || '');
+      let nextSettings = settings;
+      if (profRes.data) {
+        const p = profRes.data as Profile;
+        setProfile(p);
+        setEditName(p.full_name || '');
+        setEditDistrict(p.district || '');
+        setNewPhoneInput(p.phone || '');
+      }
+      if (allProfRes.data) setProfiles(allProfRes.data as Profile[]);
+      if (grpRes.data && grpRes.data.length > 0) {
+        setGroups(grpRes.data as Group[]);
+        setSelectedGroupId((prev) => prev || grpRes.data[0].id);
+      }
+      if (evtRes.data) setEvents(evtRes.data as EventItem[]);
+      if (notRes.data) setNotices(notRes.data as Notice[]);
+      if (ackRes.data) setNoticeAcks(ackRes.data as NoticeAck[]);
+      if (viewRes.data) setNoticeViews(viewRes.data as NoticeView[]);
+      if (guideRes.data) setGuidelines(guideRes.data as Guideline[]);
+      if (attRes.data) setAttendances(attRes.data as AttendanceRecord[]);
+      if (lmRes.data) setLandmarks(lmRes.data as Landmark[]);
+      if (locRes.data) setMemberLocations(locRes.data as MemberLocation[]);
+      if (squadRes.data) setDutySquads(squadRes.data as DutySquad[]);
+      if (squadMemRes.data) setDutySquadMembers(squadMemRes.data as DutySquadMember[]);
+      if (setRes.data) {
+        nextSettings = {
+          reference_code: setRes.data.reference_code,
+          darbar_pin: setRes.data.darbar_pin,
+        };
+        setSettings(nextSettings);
+        setEditRefCode(setRes.data.reference_code);
+        setEditDarbarPin(setRes.data.darbar_pin);
+      }
+
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(
+            OFFLINE_CACHE_KEY,
+            JSON.stringify({
+              savedAt: Date.now(),
+              profiles: allProfRes.data || [],
+              groups: grpRes.data || [],
+              events: evtRes.data || [],
+              notices: notRes.data || [],
+              noticeAcks: ackRes.data || [],
+              noticeViews: viewRes.data || [],
+              guidelines: guideRes.data || [],
+              attendances: attRes.data || [],
+              landmarks: lmRes.data || [],
+              memberLocations: locRes.data || [],
+              dutySquads: squadRes.data || [],
+              dutySquadMembers: squadMemRes.data || [],
+              settings: nextSettings,
+            })
+          );
+        } catch {}
+      }
+    } catch {
+      restoreOfflineSnapshot(uid);
+    } finally {
+      setLoading(false);
     }
-    if (allProfRes.data) setProfiles(allProfRes.data as Profile[]);
-    if (grpRes.data && grpRes.data.length > 0) {
-      setGroups(grpRes.data as Group[]);
-      setSelectedGroupId((prev) => prev || grpRes.data[0].id);
-    }
-    if (evtRes.data) setEvents(evtRes.data as EventItem[]);
-    if (notRes.data) setNotices(notRes.data as Notice[]);
-    if (ackRes.data) setNoticeAcks(ackRes.data as NoticeAck[]);
-    if (viewRes.data) setNoticeViews(viewRes.data as NoticeView[]);
-    if (guideRes.data) setGuidelines(guideRes.data as Guideline[]);
-    if (attRes.data) setAttendances(attRes.data as AttendanceRecord[]);
-    if (lmRes.data) setLandmarks(lmRes.data as Landmark[]);
-    if (locRes.data) setMemberLocations(locRes.data as MemberLocation[]);
-    if (squadRes.data) setDutySquads(squadRes.data as DutySquad[]);
-    if (squadMemRes.data) setDutySquadMembers(squadMemRes.data as DutySquadMember[]);
-    if (setRes.data) {
-      setSettings({
-        reference_code: setRes.data.reference_code,
-        darbar_pin: setRes.data.darbar_pin,
-      });
-      setEditRefCode(setRes.data.reference_code);
-      setEditDarbarPin(setRes.data.darbar_pin);
-    }
-    setLoading(false);
   }
 
   function playGentleChime() {
@@ -544,7 +628,8 @@ export default function DSFConnectApp() {
       .limit(100)
       .then(({ data }) => {
         if (data) setMessages(data as Message[]);
-      });
+      })
+      .catch(() => {});
   }, [selectedGroupId, userId]);
 
   useEffect(() => {
@@ -1595,19 +1680,11 @@ export default function DSFConnectApp() {
       <header className="sticky top-0 z-30 bg-[#080b0a]/95 backdrop-blur border-b border-amber-500/30 px-3 sm:px-4 py-2.5 shadow-lg">
         <div className={`${containerWidthClass} mx-auto flex items-center justify-between gap-2`}>
           <div className="flex items-center gap-2.5 min-w-0">
-            {profile.avatar_url ? (
-              <img
-                src={profile.avatar_url}
-                alt={profile.full_name}
-                className="w-10 h-10 rounded-full border-2 border-amber-400 object-cover shrink-0"
-              />
-            ) : (
-              <img
-                src="/dsf-logo.jpg"
-                alt="DSF"
-                className="w-10 h-10 rounded-xl border border-amber-400/50 bg-black object-contain p-0.5 shrink-0"
-              />
-            )}
+            <img
+              src="/dsf-logo.jpg"
+              alt="DSF Connect"
+              className="w-10 h-10 rounded-xl border border-amber-400/50 bg-black object-contain p-0.5 shrink-0"
+            />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h1 className="text-base sm:text-lg font-extrabold text-amber-300 leading-normal py-0.5 truncate">
