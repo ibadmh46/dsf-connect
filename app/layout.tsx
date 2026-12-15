@@ -15,20 +15,21 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://dsf-connect.vercel.app'),
-  title: 'DSF CONNECT • দরবার স্পেশাল ফোর্স',
+  manifest: '/manifest.json',
+  title: 'DSF Connect • দরবার স্পেশাল ফোর্স',
   description:
-    'বিশ্ব জাকের মঞ্জিল, আটরশি • দরবার স্পেশাল ফোর্স (DSF)-এর অফিসিয়াল ডিউটি, লাইভ ম্যাপ, জরুরি বার্তা ও উপস্থিতি পোর্টাল।',
+    'বিশ্ব জাকের মঞ্জিল, আটরশি • দরবার স্পেশাল ফোর্স (DSF)-এর অফিসিয়াল ডিউটি, লাইভ ম্যাপ, জরুরি বার্তা ও উপস্থিতি পোর্টাল।',
   icons: {
     icon: '/dsf-logo.jpg',
     shortcut: '/dsf-logo.jpg',
     apple: '/dsf-logo.jpg',
   },
   openGraph: {
-    title: 'DSF CONNECT • দরবার স্পেশাল ফোর্স',
+    title: 'DSF Connect • দরবার স্পেশাল ফোর্স',
     description:
       'বিশ্ব জাকের মঞ্জিল, আটরশি • দরবার স্পেশাল ফোর্স (DSF)-এর ডিজিটাল কমান্ড ও সদস্য পোর্টাল।',
     url: 'https://dsf-connect.vercel.app',
-    siteName: 'DSF CONNECT',
+    siteName: 'DSF Connect',
     images: [
       {
         url: '/dsf-logo.jpg',
@@ -42,7 +43,7 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'DSF CONNECT • দরবার স্পেশাল ফোর্স',
+    title: 'DSF Connect • দরবার স্পেশাল ফোর্স',
     description: 'বিশ্ব জাকের মঞ্জিল, আটরশি • দরবার স্পেশাল ফোর্স (DSF)',
     images: ['/dsf-logo.jpg'],
   },

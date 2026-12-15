@@ -53,6 +53,11 @@ import {
   ClipboardList,
 } from 'lucide-react';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
+
 type Profile = {
   id: string;
   full_name: string;
@@ -244,9 +249,75 @@ export default function DSFConnectApp() {
   const [editRefCode, setEditRefCode] = useState('');
   const [editDarbarPin, setEditDarbarPin] = useState('');
 
- const [nowMs, setNowMs] = useState<number>(0);
+  const [nowMs, setNowMs] = useState<number>(0);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [showInstallBanner, setShowInstallBanner] = useState(false);
+  const [isIosDevice, setIsIosDevice] = useState(false);
+
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const lastSentPosRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const ua = window.navigator.userAgent.toLowerCase();
+    const ios = /iphone|ipad|ipod/.test(ua);
+    const standalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+
+    if (ios && !standalone) {
+      setIsIosDevice(true);
+      setShowInstallBanner(true);
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('install') === '1' && !standalone) {
+      setShowInstallBanner(true);
+    }
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
+    const handleBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
+      setShowInstallBanner(true);
+    };
+
+    const handleAppInstalled = () => {
+      setDeferredPrompt(null);
+      setShowInstallBanner(false);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+    };
+  }, []);
+
+  async function handleInstallAppClick() {
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      const { outcome } = await deferredPrompt.userChoice;
+      if (outcome === 'accepted') {
+        setDeferredPrompt(null);
+        setShowInstallBanner(false);
+      }
+      return;
+    }
+
+    if (isIosDevice) {
+      alert('iPhone/iPad-এ ইনস্টল করতে Safari-এর নিচে Share (↑) বাটনে চেপে "Add to Home Screen" সিলেক্ট করুন।');
+      return;
+    }
+
+    alert('ব্রাউজারের মেনু (⋮) থেকে "Install app" বা "Add to Home screen" চেপে DSF Connect ইনস্টল করুন।');
+  }
 
   useEffect(() => {
     let intervalId: ReturnType<typeof setInterval> | null = null;
@@ -1183,7 +1254,7 @@ export default function DSFConnectApp() {
     return (
       <div className="min-h-screen bg-[#070908] text-amber-400 flex flex-col items-center justify-center p-6">
         <Shield className="w-14 h-14 animate-pulse text-amber-400 mb-3" />
-        <p className="text-lg font-bold tracking-wide">DSF CONNECT লোড হচ্ছে...</p>
+        <p className="text-lg font-bold tracking-wide">DSF Connect লোড হচ্ছে...</p>
       </div>
     );
   }
@@ -1195,7 +1266,7 @@ export default function DSFConnectApp() {
           <AlertTriangle className="w-16 h-16 text-red-500 mx-auto mb-4" />
           <h1 className="text-2xl font-bold text-red-400 mb-2">প্রবেশাধিকার স্থগিত</h1>
           <p className="text-sm text-gray-300 mb-6 leading-relaxed">
-            অ্যাডমিন প্যানেল কর্তৃক আপনার DSF CONNECT অ্যাকাউন্টটি স্থগিত বা রিমুভ করা হয়েছে। পুনরায় যুক্ত হতে দায়িত্বশীল অ্যাডমিনের সাথে যোগাযোগ করুন।
+            অ্যাডমিন প্যানেল কর্তৃক আপনার DSF Connect অ্যাকাউন্টটি স্থগিত বা রিমুভ করা হয়েছে। পুনরায় যুক্ত হতে দায়িত্বশীল অ্যাডমিনের সাথে যোগাযোগ করুন।
           </p>
           <button
             onClick={() => supabase.auth.signOut()}
@@ -1212,6 +1283,33 @@ export default function DSFConnectApp() {
     return (
       <div className="min-h-screen bg-gradient-to-b from-[#060807] via-[#0b130f] to-[#060807] text-white flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-[#0d1210]/90 border border-amber-500/40 rounded-3xl p-6 sm:p-8 shadow-[0_0_40px_rgba(234,179,8,0.15)]">
+          {showInstallBanner && (
+            <div className="mb-5 bg-gradient-to-r from-[#13221c] via-[#111916] to-[#211908] border border-amber-400 rounded-2xl p-3.5 flex items-center justify-between gap-2.5 shadow-lg">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src="/dsf-logo.jpg"
+                  alt="DSF Connect"
+                  className="w-10 h-10 rounded-xl border border-amber-400/60 bg-black object-contain p-0.5 shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-extrabold text-amber-300 truncate">
+                    Install DSF Connect App
+                  </p>
+                  <p className="text-[11px] text-emerald-200 truncate">
+                    হোম স্ক্রিনে DSF Connect অ্যাপ ইনস্টল করুন
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleInstallAppClick}
+                className="px-3 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 text-black font-black text-xs shrink-0 shadow hover:brightness-110 transition"
+              >
+                Install DSF Connect App
+              </button>
+            </div>
+          )}
+
           <div className="text-center mb-6">
             <img
               src="/dsf-logo.jpg"
@@ -1219,7 +1317,7 @@ export default function DSFConnectApp() {
               className="w-24 h-24 object-contain mx-auto mb-3 rounded-2xl border border-amber-400/40 bg-black p-1 shadow-lg"
             />
             <h1 className="text-2xl sm:text-3xl font-extrabold bg-gradient-to-r from-amber-300 via-yellow-400 to-amber-500 bg-clip-text text-transparent">
-              DSF CONNECT
+              DSF Connect
             </h1>
             <p className="text-xs sm:text-sm text-emerald-300 mt-1">
               বিশ্ব জাকের মঞ্জিল, আটরশি • দরবার স্পেশাল ফোর্স
@@ -1393,7 +1491,7 @@ export default function DSFConnectApp() {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h1 className="text-base sm:text-xl font-extrabold bg-gradient-to-r from-amber-300 to-yellow-500 bg-clip-text text-transparent truncate">
-                  DSF CONNECT
+                  DSF Connect
                 </h1>
                 {profile.role === 'admin' && (
                   <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-400/40 px-1.5 py-0.5 rounded-full font-bold shrink-0">
@@ -1472,6 +1570,43 @@ export default function DSFConnectApp() {
       </header>
 
       <main className={`${containerWidthClass} mx-auto px-3 sm:px-4 pt-4 space-y-5`}>
+        {showInstallBanner && (
+          <div className="bg-gradient-to-r from-[#13221c] via-[#111916] to-[#211908] border-2 border-amber-400 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xl">
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src="/dsf-logo.jpg"
+                alt="DSF Connect"
+                className="w-11 h-11 rounded-xl border border-amber-400/60 bg-black object-contain p-0.5 shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-sm sm:text-base font-extrabold text-amber-300 truncate">
+                  Install DSF Connect App
+                </p>
+                <p className="text-xs text-emerald-200">
+                  ফোনের হোম স্ক্রিনে আলাদা অ্যাপ হিসেবে DSF Connect ইনস্টল করুন
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleInstallAppClick}
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 text-black font-black text-xs shadow hover:brightness-110 transition"
+              >
+                Install DSF Connect App
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowInstallBanner(false)}
+                className="px-2.5 py-2 rounded-xl bg-black/60 text-gray-300 text-xs font-bold"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
+
         {myDutyAlert && (
           <div className="bg-gradient-to-r from-emerald-950 to-amber-950 border-2 border-emerald-400 rounded-2xl p-4 flex items-start justify-between gap-3 shadow-2xl">
             <div>
@@ -1493,7 +1628,7 @@ export default function DSFConnectApp() {
               <button
                 type="button"
                 onClick={() => setMyDutyAlert(null)}
-                className="px-2 py-1.5 rounded-xl bg-black/50 text-gray-300 text-xs"
+                className="px-2.5 py-1.5 rounded-xl bg-black/50 text-gray-300 text-xs"
               >
                 ✕
               </button>

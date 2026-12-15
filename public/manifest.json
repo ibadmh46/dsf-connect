@@ -1,0 +1,25 @@
+{
+  "name": "DSF Connect",
+  "short_name": "DSF Connect",
+  "description": "বিশ্ব জাকের মঞ্জিল, আটরশি • দরবার স্পেশাল ফোর্স (DSF)-এর অফিসিয়াল অ্যাপ",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#060807",
+  "theme_color": "#060807",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/dsf-logo.jpg",
+      "sizes": "192x192",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/dsf-logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "maskable"
+    }
+  ]
+}
