@@ -483,7 +483,7 @@ export default function DSFConnectApp() {
       listener.subscription.unsubscribe();
       window.removeEventListener('online', handleOnline);
     };
-  }, []);
+  }, [userId]);
 
   async function loadAllData(uid: string) {
     setLoading(true);
@@ -658,10 +658,12 @@ export default function DSFConnectApp() {
       .eq('group_id', selectedGroupId)
       .order('created_at', { ascending: true })
       .limit(100)
-      .then(({ data }) => {
-        if (data) setMessages(data as Message[]);
-      })
-      .catch(() => {});
+      .then(
+        ({ data }) => {
+          if (data) setMessages(data as Message[]);
+        },
+        () => {}
+      );
   }, [selectedGroupId, userId]);
 
   useEffect(() => {
