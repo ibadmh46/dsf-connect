@@ -134,6 +134,7 @@ type AttendanceRecord = {
 
 const MAX_DISTANCE_METERS = 1500;
 const OFFLINE_CACHE_KEY = 'dsf_offline_cache_v1';
+const WEATHER_CACHE_KEY = 'dsf_weather_cache_v1';
 
 function toBanglaDigits(input: string | number) {
   const bn = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
@@ -253,6 +254,7 @@ export default function DSFConnectApp() {
   const [editDarbarPin, setEditDarbarPin] = useState('');
 
   const [nowMs, setNowMs] = useState<number>(0);
+  const [weather, setWeather] = useState<{ tempC: number; label: string; humidity?: number } | null>(null);
 
   // Play Store style Install Gate & Progress states
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -264,6 +266,71 @@ export default function DSFConnectApp() {
 
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const lastSentPosRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
+
+  // Unlock Web Audio on first user gesture so notification chimes work reliably on mobile
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const unlockAudio = () => {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+      } catch {}
+      window.removeEventListener('click', unlockAudio);
+      window.removeEventListener('touchstart', unlockAudio);
+    };
+    window.addEventListener('click', unlockAudio);
+    window.addEventListener('touchstart', unlockAudio);
+    return () => {
+      window.removeEventListener('click', unlockAudio);
+      window.removeEventListener('touchstart', unlockAudio);
+    };
+  }, []);
+
+  // Load cached and live weather for Atroshi / Faridpur
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const cached = window.localStorage.getItem(WEATHER_CACHE_KEY);
+      if (cached) {
+        setWeather(JSON.parse(cached));
+      }
+    } catch {}
+
+    if (!navigator.onLine) return;
+    fetch(
+      'https://api.open-meteo.com/v1/forecast?latitude=23.60&longitude=89.84¤t=temperature_2m,relative_humidity_2m,weather_code&timezone=Asia%2FDhaka'
+    )
+      .then((r) => r.json())
+      .then((d) => {
+        const tempC = d?.current?.temperature_2m;
+        const humidity = d?.current?.relative_humidity_2m;
+        const code = d?.current?.weather_code ?? 0;
+        if (typeof tempC === 'number') {
+          const label =
+            code === 0
+              ? 'পরিষ্কার আকাশ'
+              : code <= 3
+              ? 'আংশিক মেঘলা'
+              : code >= 51 && code <= 67
+              ? 'বৃষ্টি / গুঁড়ি'
+              : code >= 80
+              ? 'বৃষ্টিপাত'
+              : 'মেঘলা আকাশ';
+          const info = { tempC: Math.round(tempC), label, humidity };
+          setWeather(info);
+          try {
+            window.localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify(info));
+          } catch {}
+        }
+      })
+      .catch(() => {});
+  }, [userId]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -680,6 +747,16 @@ export default function DSFConnectApp() {
             if (prev.some((m) => m.id === msg.id)) return prev;
             return msg.group_id === selectedGroupId ? [...prev, msg] : prev;
           });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'messages' },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string })?.id;
+          if (deletedId) {
+            setMessages((prev) => prev.filter((m) => m.id !== deletedId));
+          }
         }
       )
       .on(
@@ -1107,6 +1184,16 @@ export default function DSFConnectApp() {
     }
   }
 
+  async function deleteMessage(messageId: string) {
+    if (!confirm('এই মেসেজটি মুছে ফেলতে চান?')) return;
+    const { error } = await supabase.from('messages').delete().eq('id', messageId);
+    if (error) {
+      alert('মেসেজ ডিলিট করা যায়নি: ' + error.message);
+      return;
+    }
+    setMessages((prev) => prev.filter((m) => m.id !== messageId));
+  }
+
   async function createGroup(e: React.FormEvent) {
     e.preventDefault();
     if (!newGroupName.trim() || !profile) return;
@@ -1121,6 +1208,26 @@ export default function DSFConnectApp() {
       setSelectedGroupId(data.id);
       setNewGroupName('');
       setShowNewGroupBox(false);
+    } else if (error) {
+      alert('গ্রুপ তৈরি করা যায়নি: ' + error.message);
+    }
+  }
+
+  async function deleteGroup(groupId: string) {
+    if (groups.length <= 1) {
+      alert('অন্তত একটি গ্রুপ রাখা প্রয়োজন।');
+      return;
+    }
+    if (!confirm('এই গ্রুপটি ও এর সব মেসেজ মুছে ফেলতে চান?')) return;
+    const { error } = await supabase.from('groups').delete().eq('id', groupId);
+    if (error) {
+      alert('গ্রুপ ডিলিট করা যায়নি: ' + error.message);
+      return;
+    }
+    const remaining = groups.filter((g) => g.id !== groupId);
+    setGroups(remaining);
+    if (selectedGroupId === groupId && remaining[0]) {
+      setSelectedGroupId(remaining[0].id);
     }
   }
 
@@ -1200,6 +1307,7 @@ export default function DSFConnectApp() {
     }
     const perm = await Notification.requestPermission();
     if (perm === 'granted') {
+      playGentleChime();
       new Notification('DSF Connect নোটিফিকেশন চালু হয়েছে', {
         body: 'এখন থেকে জরুরি বার্তা, ডিউটি আপডেট ও নির্ধারিত ডিউটির নোটিফিকেশন মোবাইলে পাবেন।',
         icon: '/dsf-logo.jpg',
@@ -1280,6 +1388,7 @@ export default function DSFConnectApp() {
       setNoticeTitle('');
       setNoticeBody('');
       clearNoticeImage();
+      playGentleChime();
       alert('জরুরি নোটিশ পাঠানো হয়েছে!');
       if (userId) loadAllData(userId);
     } else {
@@ -1957,6 +2066,23 @@ export default function DSFConnectApp() {
               </div>
             )}
 
+            {weather && (
+              <div className="bg-gradient-to-r from-[#0e1918] to-[#111c14] border border-sky-500/35 rounded-2xl p-4 flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] text-sky-300 font-bold">আটরশি দরবার শরিফ আবহাওয়া</p>
+                  <p className="text-sm sm:text-base font-extrabold text-white mt-0.5">
+                    {weather.label}
+                    {typeof weather.humidity === 'number'
+                      ? ` • আর্দ্রতা ${toBanglaDigits(weather.humidity)}%`
+                      : ''}
+                  </p>
+                </div>
+                <div className="text-2xl sm:text-3xl font-black text-amber-300 tabular-nums">
+                  {toBanglaDigits(weather.tempC)}°C
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <div className="bg-[#0e1411] border border-emerald-500/30 rounded-2xl p-4">
                 <p className="text-xs text-gray-400">বর্তমানে অন ডিউটি</p>
@@ -2221,26 +2347,46 @@ export default function DSFConnectApp() {
         )}
 
         {activeTab === 'chat' && (
-          <div className="bg-[#0d1210] border border-amber-500/30 rounded-2xl overflow-hidden flex flex-col h-[70vh]">
-            <div className="p-3 bg-black/70 border-b border-amber-500/20 flex flex-wrap items-center justify-between gap-2">
+          <div className="bg-[#0d1210] border border-amber-500/30 rounded-3xl overflow-hidden flex flex-col h-[78vh] shadow-2xl">
+            <div className="p-3 bg-[#090d0b] border-b border-amber-500/20 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
                 {groups.map((g) => (
-                  <button
+                  <div
                     key={g.id}
-                    onClick={() => setSelectedGroupId(g.id)}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${
+                    className={`inline-flex items-center rounded-full border transition shrink-0 ${
                       selectedGroupId === g.id
-                        ? 'bg-amber-400 text-black'
-                        : 'bg-zinc-900 text-gray-300 hover:bg-zinc-800'
+                        ? 'bg-amber-400 text-black border-amber-300'
+                        : 'bg-zinc-900 text-gray-300 border-zinc-800 hover:bg-zinc-800'
                     }`}
                   >
-                    {g.name}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedGroupId(g.id)}
+                      className="px-3.5 py-1.5 text-xs font-extrabold whitespace-nowrap"
+                    >
+                      {g.name}
+                    </button>
+                    {profile.role === 'admin' && groups.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => deleteGroup(g.id)}
+                        title="গ্রুপ ডিলিট করুন"
+                        className={`pr-2.5 pl-1 py-1.5 text-[11px] font-black ${
+                          selectedGroupId === g.id
+                            ? 'text-red-900 hover:text-red-700'
+                            : 'text-gray-400 hover:text-red-400'
+                        }`}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
               <button
+                type="button"
                 onClick={() => setShowNewGroupBox(!showNewGroupBox)}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold"
+                className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 নতুন গ্রুপ
@@ -2248,7 +2394,10 @@ export default function DSFConnectApp() {
             </div>
 
             {showNewGroupBox && (
-              <form onSubmit={createGroup} className="p-3 bg-emerald-950/30 border-b border-emerald-500/30 flex gap-2">
+              <form
+                onSubmit={createGroup}
+                className="p-3 bg-emerald-950/30 border-b border-emerald-500/30 flex gap-2"
+              >
                 <input
                   type="text"
                   required
@@ -2257,13 +2406,16 @@ export default function DSFConnectApp() {
                   onChange={(e) => setNewGroupName(e.target.value)}
                   className="flex-1 bg-black/80 border border-emerald-600/50 rounded-xl px-3 py-2 text-xs outline-none"
                 />
-                <button type="submit" className="px-4 py-2 bg-emerald-500 text-black font-bold text-xs rounded-xl">
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-emerald-500 text-black font-bold text-xs rounded-xl"
+                >
                   তৈরি করুন
                 </button>
               </form>
             )}
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-4 space-y-3 bg-gradient-to-b from-[#070a08] to-[#0c1310]">
               {messages.map((m) => {
                 const isMine = m.sender_id === profile.id;
                 const sender = profiles.find((p) => p.id === m.sender_id);
@@ -2271,16 +2423,35 @@ export default function DSFConnectApp() {
                   <div key={m.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
                     <span className="text-[11px] text-gray-400 mb-1 px-1">
                       {sender?.full_name || 'সদস্য'} ({sender?.district || 'DSF'}) •{' '}
-                      {new Date(m.created_at).toLocaleTimeString('bn-BD', { hour: '2-digit', minute: '2-digit' })}
+                      {new Date(m.created_at).toLocaleTimeString('bn-BD', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
                     </span>
                     <div
-                      className={`max-w-[82%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
-                        isMine
-                          ? 'bg-gradient-to-r from-amber-500 to-yellow-500 text-black font-medium rounded-br-none'
-                          : 'bg-zinc-900 border border-emerald-700/40 text-white rounded-bl-none'
+                      className={`flex items-end gap-1.5 max-w-[88%] ${
+                        isMine ? 'flex-row' : 'flex-row-reverse'
                       }`}
                     >
-                      {m.content}
+                      {(isMine || profile.role === 'admin') && (
+                        <button
+                          type="button"
+                          onClick={() => deleteMessage(m.id)}
+                          title="মেসেজ মুছুন"
+                          className="p-1.5 rounded-full bg-zinc-900/90 hover:bg-red-950 text-gray-400 hover:text-red-300 border border-zinc-800 shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <div
+                        className={`px-4 py-2.5 rounded-2xl text-sm leading-relaxed shadow-md break-words ${
+                          isMine
+                            ? 'bg-gradient-to-r from-amber-500 to-yellow-500 text-black font-medium rounded-br-sm'
+                            : 'bg-zinc-900 border border-emerald-700/40 text-white rounded-bl-sm'
+                        }`}
+                      >
+                        {m.content}
+                      </div>
                     </div>
                   </div>
                 );
@@ -2288,17 +2459,28 @@ export default function DSFConnectApp() {
               <div ref={chatBottomRef} />
             </div>
 
-            <form onSubmit={sendMessage} className="p-3 bg-black/80 border-t border-amber-500/20 flex gap-2">
-              <input
-                type="text"
-                placeholder="এখানে মেসেজ লিখুন..."
+            <form
+              onSubmit={sendMessage}
+              className="p-3 bg-[#090d0b] border-t border-amber-500/20 flex items-end gap-2"
+            >
+              <textarea
+                rows={2}
+                placeholder="মেসেজ লিখুন..."
                 value={newMessage}
                 onChange={(e) => setNewMessage(e.target.value)}
-                className="flex-1 bg-zinc-900 border border-amber-500/30 focus:border-amber-400 rounded-xl px-4 py-3 text-sm outline-none"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    if (newMessage.trim()) {
+                      sendMessage(e as unknown as React.FormEvent);
+                    }
+                  }
+                }}
+                className="flex-1 resize-none bg-zinc-900 border border-amber-500/35 focus:border-amber-400 rounded-2xl px-4 py-2.5 text-sm leading-relaxed outline-none min-h-[52px]"
               />
               <button
                 type="submit"
-                className="px-4 sm:px-5 py-3 bg-amber-400 hover:bg-amber-300 text-black font-extrabold rounded-xl flex items-center gap-1.5 text-sm"
+                className="px-4 sm:px-5 h-[52px] bg-amber-400 hover:bg-amber-300 text-black font-extrabold rounded-2xl flex items-center gap-1.5 text-sm shrink-0 shadow"
               >
                 <Send className="w-4 h-4" />
                 পাঠান
