@@ -143,6 +143,8 @@ type AttendanceRecord = {
 const MAX_DISTANCE_METERS = 1500;
 const OFFLINE_CACHE_KEY = 'dsf_offline_cache_v1';
 const WEATHER_CACHE_KEY = 'dsf_weather_cache_v1';
+// টেম্পোরারি ফোর্স লগআউট (সব ডিভাইস রিসেট হয়ে গেলে ভার্সন বাড়াতে বা মুছে ফেলতে পারেন)
+const FORCE_LOGOUT_KEY = 'dsf_force_logout_v1';
 
 function toBanglaDigits(input: string | number) {
   const bn = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
@@ -232,6 +234,7 @@ export default function DSFConnectApp() {
   const [largeTextMode, setLargeTextMode] = useState(false);
 
   const [viewMode, setViewMode] = useState<'auto' | 'desktop' | 'mobile'>('auto');
+  const [forceLogoutDone, setForceLogoutDone] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -279,6 +282,56 @@ export default function DSFConnectApp() {
 
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const lastSentPosRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
+
+  async function clearClientCaches() {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.removeItem(OFFLINE_CACHE_KEY);
+      window.localStorage.removeItem(WEATHER_CACHE_KEY);
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
+      }
+    } catch {}
+  }
+
+  async function handleFullLogoutAndReset() {
+    await clearClientCaches();
+    try {
+      await supabase.auth.signOut({ scope: 'global' });
+    } catch {
+      await supabase.auth.signOut();
+    }
+    setUserId(null);
+    setProfile(null);
+    setActiveTab('home');
+  }
+
+  // টেম্পোরারি এককালীন ফোর্স লগআউট (সব ডিভাইসের পুরনো ক্যাশ ও সেশন রিসেট)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const alreadyDone = window.localStorage.getItem(FORCE_LOGOUT_KEY);
+    if (alreadyDone === '1') {
+      setForceLogoutDone(true);
+      return;
+    }
+
+    (async () => {
+      await clearClientCaches();
+      try {
+        await supabase.auth.signOut({ scope: 'global' });
+      } catch {}
+      window.localStorage.setItem(FORCE_LOGOUT_KEY, '1');
+      setUserId(null);
+      setProfile(null);
+      setLoading(false);
+      setForceLogoutDone(true);
+    })();
+  }, []);
 
   // Unlock Web Audio on first user gesture so notification chimes work reliably on mobile
   useEffect(() => {
@@ -342,7 +395,9 @@ export default function DSFConnectApp() {
           } catch {}
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        setWeather((prev) => prev ?? { tempC: 24, label: 'আংশিক মেঘলা' });
+      });
   }, [userId]);
 
   useEffect(() => {
@@ -509,6 +564,8 @@ export default function DSFConnectApp() {
   }
 
   useEffect(() => {
+    if (!forceLogoutDone) return;
+
     const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
     if (isOfflineNow) {
       restoreOfflineSnapshot();
@@ -526,13 +583,15 @@ export default function DSFConnectApp() {
           restoreOfflineSnapshot();
           setLoading(false);
         } else {
-          const restored = restoreOfflineSnapshot();
-          if (!restored) setUserId(null);
+          setUserId(null);
+          setProfile(null);
           setLoading(false);
         }
       })
       .catch(() => {
-        restoreOfflineSnapshot();
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          restoreOfflineSnapshot();
+        }
         setLoading(false);
       });
 
@@ -552,9 +611,8 @@ export default function DSFConnectApp() {
     });
 
     const handleOnline = () => {
-      const activeUid = userId;
-      if (activeUid) {
-        loadAllData(activeUid);
+      if (userId) {
+        loadAllData(userId);
       }
     };
     window.addEventListener('online', handleOnline);
@@ -563,7 +621,7 @@ export default function DSFConnectApp() {
       listener.subscription.unsubscribe();
       window.removeEventListener('online', handleOnline);
     };
-  }, [userId]);
+  }, [forceLogoutDone, userId]);
 
   async function loadAllData(uid: string) {
     setLoading(true);
@@ -753,7 +811,6 @@ export default function DSFConnectApp() {
       );
   }, [selectedGroupId, userId, chatMode]);
 
-  // Load strict 1-to-1 private direct messages (RLS restricts to sender/receiver only)
   useEffect(() => {
     if (!userId || !selectedDmUserId || chatMode !== 'dm') return;
     supabase
@@ -1753,7 +1810,7 @@ export default function DSFConnectApp() {
             অ্যাডমিন প্যানেল কর্তৃক আপনার DSF Connect অ্যাকাউন্টটি স্থগিত বা রিমুভ করা হয়েছে। পুনরায় যুক্ত হতে দায়িত্বশীল অ্যাডমিনের সাথে যোগাযোগ করুন।
           </p>
           <button
-            onClick={() => supabase.auth.signOut()}
+            onClick={handleFullLogoutAndReset}
             className="px-6 py-2.5 bg-red-600 hover:bg-red-700 rounded-xl font-bold text-sm"
           >
             লগআউট করুন
@@ -1976,7 +2033,7 @@ export default function DSFConnectApp() {
             <button
               onClick={() => setActiveTab('settings')}
               title="সেটিংস"
-              className={`p-2 rounded-xl border transition touch-manipulation ${
+              className={`min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-xl border transition touch-manipulation ${
                 activeTab === 'settings'
                   ? 'bg-sky-500/25 border-sky-400 text-sky-200'
                   : 'bg-zinc-900 border-zinc-700 text-gray-300 hover:text-white'
@@ -1989,7 +2046,7 @@ export default function DSFConnectApp() {
               <button
                 onClick={() => setActiveTab('admin')}
                 title="অ্যাডমিন প্যানেল"
-                className={`p-2 rounded-xl border transition touch-manipulation ${
+                className={`min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-xl border transition touch-manipulation ${
                   activeTab === 'admin'
                     ? 'bg-rose-500/25 border-rose-400 text-rose-200'
                     : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
@@ -2008,9 +2065,9 @@ export default function DSFConnectApp() {
             </button>
 
             <button
-              onClick={() => supabase.auth.signOut()}
-              title="লগআউট"
-              className="p-2 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 hover:bg-red-500/20 touch-manipulation"
+              onClick={handleFullLogoutAndReset}
+              title="লগআউট ও ক্যাশ পরিষ্কার"
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center p-2 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 hover:bg-red-500/20 touch-manipulation"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -2458,7 +2515,6 @@ export default function DSFConnectApp() {
 
         {activeTab === 'chat' && (
           <div className="bg-[#0d1210] border border-amber-500/30 rounded-3xl overflow-hidden flex flex-col h-[78vh] shadow-2xl">
-            {/* Group vs Private 1-to-1 Mode Switcher */}
             <div className="grid grid-cols-2 gap-2 p-2.5 bg-[#070a08] border-b border-amber-500/20">
               <button
                 type="button"
@@ -2627,7 +2683,6 @@ export default function DSFConnectApp() {
               </>
             ) : (
               <>
-                {/* Private 1-to-1 Contact Picker */}
                 <div className="p-3 bg-[#090d0b] border-b border-emerald-500/20 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] text-emerald-300 font-bold">
@@ -2664,7 +2719,6 @@ export default function DSFConnectApp() {
                   </div>
                 </div>
 
-                {/* Private 1-to-1 Messages Thread */}
                 <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-4 space-y-3 bg-gradient-to-b from-[#070a08] to-[#0c1310]">
                   {!selectedDmUser ? (
                     <p className="text-xs text-gray-400 text-center py-8">
@@ -3152,6 +3206,15 @@ export default function DSFConnectApp() {
                     <span>সিঙ্ক</span>
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={handleFullLogoutAndReset}
+                  className="w-full py-3 rounded-xl bg-red-950/70 hover:bg-red-900/80 border border-red-500/50 text-red-200 font-extrabold text-xs flex items-center justify-center gap-2 transition"
+                >
+                  <LogOut className="w-4 h-4" />
+                  লগআউট ও ক্যাশ পরিষ্কার করুন
+                </button>
               </div>
             </div>
           </div>
