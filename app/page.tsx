@@ -88,6 +88,14 @@ type Message = {
   created_at: string;
 };
 
+type DirectMessage = {
+  id: string;
+  sender_id: string;
+  receiver_id: string;
+  content: string;
+  created_at: string;
+};
+
 type EventItem = {
   id: string;
   title: string;
@@ -180,6 +188,13 @@ export default function DSFConnectApp() {
   const [newGroupName, setNewGroupName] = useState('');
   const [showNewGroupBox, setShowNewGroupBox] = useState(false);
 
+  // Private 1-to-1 chat states
+  const [chatMode, setChatMode] = useState<'group' | 'dm'>('group');
+  const [selectedDmUserId, setSelectedDmUserId] = useState<string>('');
+  const [directMessages, setDirectMessages] = useState<DirectMessage[]>([]);
+  const [newDmMessage, setNewDmMessage] = useState('');
+  const [dmSearch, setDmSearch] = useState('');
+
   const [events, setEvents] = useState<EventItem[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [noticeAcks, setNoticeAcks] = useState<NoticeAck[]>([]);
@@ -216,7 +231,6 @@ export default function DSFConnectApp() {
   const [alertSoundEnabled, setAlertSoundEnabled] = useState(true);
   const [largeTextMode, setLargeTextMode] = useState(false);
 
-  // Admin-only hidden view mode state (সাধারণ মেম্বারদের সামনে প্রদর্শিত হয় না)
   const [viewMode, setViewMode] = useState<'auto' | 'desktop' | 'mobile'>('auto');
 
   useEffect(() => {
@@ -256,7 +270,6 @@ export default function DSFConnectApp() {
   const [nowMs, setNowMs] = useState<number>(0);
   const [weather, setWeather] = useState<{ tempC: number; label: string; humidity?: number } | null>(null);
 
-  // Play Store style Install Gate & Progress states
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [showInstallGate, setShowInstallGate] = useState(false);
   const [isIosDevice, setIsIosDevice] = useState(false);
@@ -599,7 +612,14 @@ export default function DSFConnectApp() {
         setEditDistrict(p.district || '');
         setNewPhoneInput(p.phone || '');
       }
-      if (allProfRes.data) setProfiles(allProfRes.data as Profile[]);
+      if (allProfRes.data) {
+        const list = allProfRes.data as Profile[];
+        setProfiles(list);
+        const firstOther = list.find((p) => p.id !== uid && !p.is_banned);
+        if (firstOther) {
+          setSelectedDmUserId((prev) => prev || firstOther.id);
+        }
+      }
       if (grpRes.data && grpRes.data.length > 0) {
         setGroups(grpRes.data as Group[]);
         setSelectedGroupId((prev) => prev || grpRes.data[0].id);
@@ -718,7 +738,7 @@ export default function DSFConnectApp() {
   }, [profile?.id, profile?.duty_status, profile?.is_banned, autoGpsEnabled]);
 
   useEffect(() => {
-    if (!selectedGroupId || !userId) return;
+    if (!selectedGroupId || !userId || chatMode !== 'group') return;
     supabase
       .from('messages')
       .select('*')
@@ -731,7 +751,26 @@ export default function DSFConnectApp() {
         },
         () => {}
       );
-  }, [selectedGroupId, userId]);
+  }, [selectedGroupId, userId, chatMode]);
+
+  // Load strict 1-to-1 private direct messages (RLS restricts to sender/receiver only)
+  useEffect(() => {
+    if (!userId || !selectedDmUserId || chatMode !== 'dm') return;
+    supabase
+      .from('direct_messages')
+      .select('*')
+      .or(
+        `and(sender_id.eq.${userId},receiver_id.eq.${selectedDmUserId}),and(sender_id.eq.${selectedDmUserId},receiver_id.eq.${userId})`
+      )
+      .order('created_at', { ascending: true })
+      .limit(100)
+      .then(
+        ({ data }) => {
+          if (data) setDirectMessages(data as DirectMessage[]);
+        },
+        () => {}
+      );
+  }, [userId, selectedDmUserId, chatMode]);
 
   useEffect(() => {
     if (!userId) return;
@@ -756,6 +795,33 @@ export default function DSFConnectApp() {
           const deletedId = (payload.old as { id?: string })?.id;
           if (deletedId) {
             setMessages((prev) => prev.filter((m) => m.id !== deletedId));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'direct_messages' },
+        (payload) => {
+          const dm = payload.new as DirectMessage;
+          const involvesMe = dm.sender_id === userId || dm.receiver_id === userId;
+          const matchesOpenThread =
+            (dm.sender_id === userId && dm.receiver_id === selectedDmUserId) ||
+            (dm.sender_id === selectedDmUserId && dm.receiver_id === userId);
+          if (involvesMe && dm.sender_id !== userId) {
+            playGentleChime();
+          }
+          if (matchesOpenThread) {
+            setDirectMessages((prev) => (prev.some((m) => m.id === dm.id) ? prev : [...prev, dm]));
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'direct_messages' },
+        (payload) => {
+          const deletedId = (payload.old as { id?: string })?.id;
+          if (deletedId) {
+            setDirectMessages((prev) => prev.filter((m) => m.id !== deletedId));
           }
         }
       )
@@ -881,11 +947,11 @@ export default function DSFConnectApp() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [userId, selectedGroupId, alertSoundEnabled]);
+  }, [userId, selectedGroupId, selectedDmUserId, alertSoundEnabled]);
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  }, [messages, directMessages, chatMode]);
 
   useEffect(() => {
     if (!profile || activeTab !== 'home' || notices.length === 0) return;
@@ -1192,6 +1258,43 @@ export default function DSFConnectApp() {
       return;
     }
     setMessages((prev) => prev.filter((m) => m.id !== messageId));
+  }
+
+  async function sendDirectMessage(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newDmMessage.trim() || !profile || !selectedDmUserId) return;
+    const text = newDmMessage.trim();
+    setNewDmMessage('');
+
+    const { data, error } = await supabase
+      .from('direct_messages')
+      .insert({
+        sender_id: profile.id,
+        receiver_id: selectedDmUserId,
+        content: text,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      alert('ব্যক্তিগত মেসেজ পাঠানো যায়নি: ' + error.message);
+      return;
+    }
+    if (data) {
+      setDirectMessages((prev) =>
+        prev.some((m) => m.id === data.id) ? prev : [...prev, data as DirectMessage]
+      );
+    }
+  }
+
+  async function deleteDirectMessage(messageId: string) {
+    if (!confirm('এই ব্যক্তিগত মেসেজটি মুছে ফেলতে চান?')) return;
+    const { error } = await supabase.from('direct_messages').delete().eq('id', messageId);
+    if (error) {
+      alert('মেসেজ ডিলিট করা যায়নি: ' + error.message);
+      return;
+    }
+    setDirectMessages((prev) => prev.filter((m) => m.id !== messageId));
   }
 
   async function createGroup(e: React.FormEvent) {
@@ -1507,6 +1610,13 @@ export default function DSFConnectApp() {
   const countdown = getCountdownParts(nextEvent?.event_date);
   const onDutyMembers = profiles.filter((p) => p.duty_status === 'on_duty' && !p.is_banned);
   const activeMembers = profiles.filter((p) => !p.is_banned);
+  const dmContacts = activeMembers.filter(
+    (p) =>
+      p.id !== profile?.id &&
+      (p.full_name.toLowerCase().includes(dmSearch.toLowerCase()) ||
+        p.district.toLowerCase().includes(dmSearch.toLowerCase()))
+  );
+  const selectedDmUser = profiles.find((p) => p.id === selectedDmUserId) || null;
   const hasAnyAdmin = profiles.some((p) => p.role === 'admin');
 
   const containerWidthClass =
@@ -1516,7 +1626,6 @@ export default function DSFConnectApp() {
       ? 'max-w-[430px] mx-auto border-x border-amber-500/20'
       : 'max-w-5xl';
 
-  // Play Store style Install Screen before DSF interface loads
   if (showInstallGate) {
     return (
       <div className="min-h-screen bg-[#060807] text-white flex flex-col justify-between p-4 sm:p-6">
@@ -2066,22 +2175,23 @@ export default function DSFConnectApp() {
               </div>
             )}
 
-            {weather && (
-              <div className="bg-gradient-to-r from-[#0e1918] to-[#111c14] border border-sky-500/35 rounded-2xl p-4 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-[11px] text-sky-300 font-bold">আটরশি দরবার শরিফ আবহাওয়া</p>
-                  <p className="text-sm sm:text-base font-extrabold text-white mt-0.5">
-                    {weather.label}
-                    {typeof weather.humidity === 'number'
-                      ? ` • আর্দ্রতা ${toBanglaDigits(weather.humidity)}%`
-                      : ''}
-                  </p>
-                </div>
-                <div className="text-2xl sm:text-3xl font-black text-amber-300 tabular-nums">
-                  {toBanglaDigits(weather.tempC)}°C
-                </div>
+            <div className="bg-gradient-to-r from-[#0e1918] to-[#111c14] border border-sky-500/35 rounded-2xl p-4 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] text-sky-300 font-bold">আটরশি দরবার শরিফ আবহাওয়া</p>
+                <p className="text-sm sm:text-base font-extrabold text-white mt-0.5">
+                  {weather
+                    ? `${weather.label}${
+                        typeof weather.humidity === 'number'
+                          ? ` • আর্দ্রতা ${toBanglaDigits(weather.humidity)}%`
+                          : ''
+                      }`
+                    : 'আবহাওয়া আপডেট হচ্ছে...'}
+                </p>
               </div>
-            )}
+              <div className="text-2xl sm:text-3xl font-black text-amber-300 tabular-nums">
+                {weather ? `${toBanglaDigits(weather.tempC)}°C` : '—'}
+              </div>
+            </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <div className="bg-[#0e1411] border border-emerald-500/30 rounded-2xl p-4">
@@ -2348,144 +2458,302 @@ export default function DSFConnectApp() {
 
         {activeTab === 'chat' && (
           <div className="bg-[#0d1210] border border-amber-500/30 rounded-3xl overflow-hidden flex flex-col h-[78vh] shadow-2xl">
-            <div className="p-3 bg-[#090d0b] border-b border-amber-500/20 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                {groups.map((g) => (
-                  <div
-                    key={g.id}
-                    className={`inline-flex items-center rounded-full border transition shrink-0 ${
-                      selectedGroupId === g.id
-                        ? 'bg-amber-400 text-black border-amber-300'
-                        : 'bg-zinc-900 text-gray-300 border-zinc-800 hover:bg-zinc-800'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedGroupId(g.id)}
-                      className="px-3.5 py-1.5 text-xs font-extrabold whitespace-nowrap"
-                    >
-                      {g.name}
-                    </button>
-                    {profile.role === 'admin' && groups.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => deleteGroup(g.id)}
-                        title="গ্রুপ ডিলিট করুন"
-                        className={`pr-2.5 pl-1 py-1.5 text-[11px] font-black ${
-                          selectedGroupId === g.id
-                            ? 'text-red-900 hover:text-red-700'
-                            : 'text-gray-400 hover:text-red-400'
-                        }`}
-                      >
-                        ✕
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
+            {/* Group vs Private 1-to-1 Mode Switcher */}
+            <div className="grid grid-cols-2 gap-2 p-2.5 bg-[#070a08] border-b border-amber-500/20">
               <button
                 type="button"
-                onClick={() => setShowNewGroupBox(!showNewGroupBox)}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold shrink-0"
+                onClick={() => setChatMode('group')}
+                className={`py-2 rounded-xl text-xs font-extrabold transition ${
+                  chatMode === 'group'
+                    ? 'bg-amber-400 text-black'
+                    : 'bg-zinc-900 text-gray-300 hover:bg-zinc-800'
+                }`}
               >
-                <Plus className="w-3.5 h-3.5" />
-                নতুন গ্রুপ
+                গ্রুপ / কমিউনিটি
+              </button>
+              <button
+                type="button"
+                onClick={() => setChatMode('dm')}
+                className={`py-2 rounded-xl text-xs font-extrabold transition ${
+                  chatMode === 'dm'
+                    ? 'bg-emerald-400 text-black'
+                    : 'bg-zinc-900 text-gray-300 hover:bg-zinc-800'
+                }`}
+              >
+                ব্যক্তিগত (1-to-1)
               </button>
             </div>
 
-            {showNewGroupBox && (
-              <form
-                onSubmit={createGroup}
-                className="p-3 bg-emerald-950/30 border-b border-emerald-500/30 flex gap-2"
-              >
-                <input
-                  type="text"
-                  required
-                  placeholder="নতুন গ্রুপের নাম লিখুন (যেমন: মূল গেট টিম)"
-                  value={newGroupName}
-                  onChange={(e) => setNewGroupName(e.target.value)}
-                  className="flex-1 bg-black/80 border border-emerald-600/50 rounded-xl px-3 py-2 text-xs outline-none"
-                />
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-emerald-500 text-black font-bold text-xs rounded-xl"
-                >
-                  তৈরি করুন
-                </button>
-              </form>
-            )}
-
-            <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-4 space-y-3 bg-gradient-to-b from-[#070a08] to-[#0c1310]">
-              {messages.map((m) => {
-                const isMine = m.sender_id === profile.id;
-                const sender = profiles.find((p) => p.id === m.sender_id);
-                return (
-                  <div key={m.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
-                    <span className="text-[11px] text-gray-400 mb-1 px-1">
-                      {sender?.full_name || 'সদস্য'} ({sender?.district || 'DSF'}) •{' '}
-                      {new Date(m.created_at).toLocaleTimeString('bn-BD', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>
-                    <div
-                      className={`flex items-end gap-1.5 max-w-[88%] ${
-                        isMine ? 'flex-row' : 'flex-row-reverse'
-                      }`}
-                    >
-                      {(isMine || profile.role === 'admin') && (
-                        <button
-                          type="button"
-                          onClick={() => deleteMessage(m.id)}
-                          title="মেসেজ মুছুন"
-                          className="p-1.5 rounded-full bg-zinc-900/90 hover:bg-red-950 text-gray-400 hover:text-red-300 border border-zinc-800 shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+            {chatMode === 'group' ? (
+              <>
+                <div className="p-3 bg-[#090d0b] border-b border-amber-500/20 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {groups.map((g) => (
                       <div
-                        className={`px-4 py-2.5 rounded-2xl text-sm leading-relaxed shadow-md break-words ${
-                          isMine
-                            ? 'bg-gradient-to-r from-amber-500 to-yellow-500 text-black font-medium rounded-br-sm'
-                            : 'bg-zinc-900 border border-emerald-700/40 text-white rounded-bl-sm'
+                        key={g.id}
+                        className={`inline-flex items-center rounded-full border transition shrink-0 ${
+                          selectedGroupId === g.id
+                            ? 'bg-amber-400 text-black border-amber-300'
+                            : 'bg-zinc-900 text-gray-300 border-zinc-800 hover:bg-zinc-800'
                         }`}
                       >
-                        {m.content}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedGroupId(g.id)}
+                          className="px-3.5 py-1.5 text-xs font-extrabold whitespace-nowrap"
+                        >
+                          {g.name}
+                        </button>
+                        {profile.role === 'admin' && groups.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => deleteGroup(g.id)}
+                            title="গ্রুপ ডিলিট করুন"
+                            className={`pr-2.5 pl-1 py-1.5 text-[11px] font-black ${
+                              selectedGroupId === g.id
+                                ? 'text-red-900 hover:text-red-700'
+                                : 'text-gray-400 hover:text-red-400'
+                            }`}
+                          >
+                            ✕
+                          </button>
+                        )}
                       </div>
-                    </div>
+                    ))}
                   </div>
-                );
-              })}
-              <div ref={chatBottomRef} />
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewGroupBox(!showNewGroupBox)}
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    নতুন গ্রুপ
+                  </button>
+                </div>
 
-            <form
-              onSubmit={sendMessage}
-              className="p-3 bg-[#090d0b] border-t border-amber-500/20 flex items-end gap-2"
-            >
-              <textarea
-                rows={2}
-                placeholder="মেসেজ লিখুন..."
-                value={newMessage}
-                onChange={(e) => setNewMessage(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    if (newMessage.trim()) {
-                      sendMessage(e as unknown as React.FormEvent);
+                {showNewGroupBox && (
+                  <form
+                    onSubmit={createGroup}
+                    className="p-3 bg-emerald-950/30 border-b border-emerald-500/30 flex gap-2"
+                  >
+                    <input
+                      type="text"
+                      required
+                      placeholder="নতুন গ্রুপের নাম লিখুন (যেমন: মূল গেট টিম)"
+                      value={newGroupName}
+                      onChange={(e) => setNewGroupName(e.target.value)}
+                      className="flex-1 bg-black/80 border border-emerald-600/50 rounded-xl px-3 py-2 text-xs outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 bg-emerald-500 text-black font-bold text-xs rounded-xl"
+                    >
+                      তৈরি করুন
+                    </button>
+                  </form>
+                )}
+
+                <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-4 space-y-3 bg-gradient-to-b from-[#070a08] to-[#0c1310]">
+                  {messages.map((m) => {
+                    const isMine = m.sender_id === profile.id;
+                    const sender = profiles.find((p) => p.id === m.sender_id);
+                    return (
+                      <div key={m.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+                        <span className="text-[11px] text-gray-400 mb-1 px-1">
+                          {sender?.full_name || 'সদস্য'} ({sender?.district || 'DSF'}) •{' '}
+                          {new Date(m.created_at).toLocaleTimeString('bn-BD', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                        <div
+                          className={`flex items-end gap-1.5 max-w-[88%] ${
+                            isMine ? 'flex-row' : 'flex-row-reverse'
+                          }`}
+                        >
+                          {(isMine || profile.role === 'admin') && (
+                            <button
+                              type="button"
+                              onClick={() => deleteMessage(m.id)}
+                              title="মেসেজ মুছুন"
+                              className="p-1.5 rounded-full bg-zinc-900/90 hover:bg-red-950 text-gray-400 hover:text-red-300 border border-zinc-800 shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <div
+                            className={`px-4 py-2.5 rounded-2xl text-sm leading-relaxed shadow-md break-words ${
+                              isMine
+                                ? 'bg-gradient-to-r from-amber-500 to-yellow-500 text-black font-medium rounded-br-sm'
+                                : 'bg-zinc-900 border border-emerald-700/40 text-white rounded-bl-sm'
+                            }`}
+                          >
+                            {m.content}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <div ref={chatBottomRef} />
+                </div>
+
+                <form
+                  onSubmit={sendMessage}
+                  className="p-3 bg-[#090d0b] border-t border-amber-500/20 flex items-end gap-2"
+                >
+                  <textarea
+                    rows={2}
+                    placeholder="গ্রুপ মেসেজ লিখুন..."
+                    value={newMessage}
+                    onChange={(e) => setNewMessage(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if (newMessage.trim()) {
+                          sendMessage(e as unknown as React.FormEvent);
+                        }
+                      }
+                    }}
+                    className="flex-1 resize-none bg-zinc-900 border border-amber-500/35 focus:border-amber-400 rounded-2xl px-4 py-2.5 text-sm leading-relaxed outline-none min-h-[52px]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 sm:px-5 h-[52px] bg-amber-400 hover:bg-amber-300 text-black font-extrabold rounded-2xl flex items-center gap-1.5 text-sm shrink-0 shadow"
+                  >
+                    <Send className="w-4 h-4" />
+                    পাঠান
+                  </button>
+                </form>
+              </>
+            ) : (
+              <>
+                {/* Private 1-to-1 Contact Picker */}
+                <div className="p-3 bg-[#090d0b] border-b border-emerald-500/20 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-emerald-300 font-bold">
+                      ব্যক্তিগত চ্যাট • শুধু আপনারা দুইজনই দেখতে পারবেন
+                    </span>
+                    {selectedDmUser && (
+                      <span className="text-[11px] text-amber-300 font-extrabold truncate">
+                        {selectedDmUser.full_name}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="সদস্যের নাম বা জেলা খুঁজুন..."
+                    value={dmSearch}
+                    onChange={(e) => setDmSearch(e.target.value)}
+                    className="w-full bg-zinc-900 border border-emerald-700/40 rounded-xl px-3 py-1.5 text-xs outline-none"
+                  />
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {dmContacts.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setSelectedDmUserId(m.id)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap border transition shrink-0 ${
+                          selectedDmUserId === m.id
+                            ? 'bg-emerald-400 text-black border-emerald-300'
+                            : 'bg-zinc-900 text-gray-300 border-zinc-800 hover:bg-zinc-800'
+                        }`}
+                      >
+                        {m.full_name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Private 1-to-1 Messages Thread */}
+                <div className="flex-1 overflow-y-auto px-3 sm:px-4 py-4 space-y-3 bg-gradient-to-b from-[#070a08] to-[#0c1310]">
+                  {!selectedDmUser ? (
+                    <p className="text-xs text-gray-400 text-center py-8">
+                      ব্যক্তিগত মেসেজ পাঠাতে একজন সদস্য নির্বাচন করুন।
+                    </p>
+                  ) : directMessages.length === 0 ? (
+                    <p className="text-xs text-gray-400 text-center py-8">
+                      {selectedDmUser.full_name}-এর সাথে এখনো কোনো ব্যক্তিগত মেসেজ নেই।
+                    </p>
+                  ) : (
+                    directMessages.map((dm) => {
+                      const isMine = dm.sender_id === profile.id;
+                      const sender = profiles.find((p) => p.id === dm.sender_id);
+                      return (
+                        <div key={dm.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+                          <span className="text-[11px] text-gray-400 mb-1 px-1">
+                            {sender?.full_name || 'সদস্য'} •{' '}
+                            {new Date(dm.created_at).toLocaleTimeString('bn-BD', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                          <div
+                            className={`flex items-end gap-1.5 max-w-[88%] ${
+                              isMine ? 'flex-row' : 'flex-row-reverse'
+                            }`}
+                          >
+                            {isMine && (
+                              <button
+                                type="button"
+                                onClick={() => deleteDirectMessage(dm.id)}
+                                title="মেসেজ মুছুন"
+                                className="p-1.5 rounded-full bg-zinc-900/90 hover:bg-red-950 text-gray-400 hover:text-red-300 border border-zinc-800 shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <div
+                              className={`px-4 py-2.5 rounded-2xl text-sm leading-relaxed shadow-md break-words ${
+                                isMine
+                                  ? 'bg-gradient-to-r from-emerald-400 to-teal-400 text-black font-medium rounded-br-sm'
+                                  : 'bg-zinc-900 border border-emerald-700/40 text-white rounded-bl-sm'
+                              }`}
+                            >
+                              {dm.content}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                  <div ref={chatBottomRef} />
+                </div>
+
+                <form
+                  onSubmit={sendDirectMessage}
+                  className="p-3 bg-[#090d0b] border-t border-emerald-500/20 flex items-end gap-2"
+                >
+                  <textarea
+                    rows={2}
+                    placeholder={
+                      selectedDmUser
+                        ? `${selectedDmUser.full_name}-কে ব্যক্তিগত মেসেজ লিখুন...`
+                        : 'সদস্য নির্বাচন করুন...'
                     }
-                  }
-                }}
-                className="flex-1 resize-none bg-zinc-900 border border-amber-500/35 focus:border-amber-400 rounded-2xl px-4 py-2.5 text-sm leading-relaxed outline-none min-h-[52px]"
-              />
-              <button
-                type="submit"
-                className="px-4 sm:px-5 h-[52px] bg-amber-400 hover:bg-amber-300 text-black font-extrabold rounded-2xl flex items-center gap-1.5 text-sm shrink-0 shadow"
-              >
-                <Send className="w-4 h-4" />
-                পাঠান
-              </button>
-            </form>
+                    value={newDmMessage}
+                    disabled={!selectedDmUser}
+                    onChange={(e) => setNewDmMessage(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if (newDmMessage.trim() && selectedDmUser) {
+                          sendDirectMessage(e as unknown as React.FormEvent);
+                        }
+                      }
+                    }}
+                    className="flex-1 resize-none bg-zinc-900 border border-emerald-500/35 focus:border-emerald-400 rounded-2xl px-4 py-2.5 text-sm leading-relaxed outline-none min-h-[52px] disabled:opacity-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!selectedDmUser}
+                    className="px-4 sm:px-5 h-[52px] bg-emerald-400 hover:bg-emerald-300 disabled:opacity-50 text-black font-extrabold rounded-2xl flex items-center gap-1.5 text-sm shrink-0 shadow"
+                  >
+                    <Send className="w-4 h-4" />
+                    পাঠান
+                  </button>
+                </form>
+              </>
+            )}
           </div>
         )}
 
