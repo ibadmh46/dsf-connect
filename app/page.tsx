@@ -143,8 +143,6 @@ type AttendanceRecord = {
 const MAX_DISTANCE_METERS = 1500;
 const OFFLINE_CACHE_KEY = 'dsf_offline_cache_v1';
 const WEATHER_CACHE_KEY = 'dsf_weather_cache_v1';
-// টেম্পোরারি ফোর্স লগআউট (সব ডিভাইস রিসেট হয়ে গেলে ভার্সন বাড়াতে বা মুছে ফেলতে পারেন)
-const FORCE_LOGOUT_KEY = 'dsf_force_logout_v1';
 
 function toBanglaDigits(input: string | number) {
   const bn = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
@@ -234,7 +232,6 @@ export default function DSFConnectApp() {
   const [largeTextMode, setLargeTextMode] = useState(false);
 
   const [viewMode, setViewMode] = useState<'auto' | 'desktop' | 'mobile'>('auto');
-  const [forceLogoutDone, setForceLogoutDone] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -310,28 +307,6 @@ export default function DSFConnectApp() {
     setProfile(null);
     setActiveTab('home');
   }
-
-  // টেম্পোরারি এককালীন ফোর্স লগআউট (সব ডিভাইসের পুরনো ক্যাশ ও সেশন রিসেট)
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const alreadyDone = window.localStorage.getItem(FORCE_LOGOUT_KEY);
-    if (alreadyDone === '1') {
-      setForceLogoutDone(true);
-      return;
-    }
-
-    (async () => {
-      await clearClientCaches();
-      try {
-        await supabase.auth.signOut({ scope: 'global' });
-      } catch {}
-      window.localStorage.setItem(FORCE_LOGOUT_KEY, '1');
-      setUserId(null);
-      setProfile(null);
-      setLoading(false);
-      setForceLogoutDone(true);
-    })();
-  }, []);
 
   // Unlock Web Audio on first user gesture so notification chimes work reliably on mobile
   useEffect(() => {
@@ -564,8 +539,6 @@ export default function DSFConnectApp() {
   }
 
   useEffect(() => {
-    if (!forceLogoutDone) return;
-
     const isOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
     if (isOfflineNow) {
       restoreOfflineSnapshot();
@@ -621,7 +594,7 @@ export default function DSFConnectApp() {
       listener.subscription.unsubscribe();
       window.removeEventListener('online', handleOnline);
     };
-  }, [forceLogoutDone, userId]);
+  }, [userId]);
 
   async function loadAllData(uid: string) {
     setLoading(true);
